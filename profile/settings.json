@@ -1,0 +1,80 @@
+{
+  "_comment": "Applied to the OpenWhispr app's localStorage by `og-whispr setup`. Models use your own OpenAI key (BYOK). Change here, then run `og-whispr setup` again.",
+  "hotkeys": {
+    "darwin": { "dictation": "Alt+V", "message": "Alt+F", "meeting": "Alt+M" },
+    "win32": { "dictation": "Alt+V", "message": "Alt+F", "meeting": "Alt+M" }
+  },
+  "localStorage": {
+    "onboardingCompleted": "true",
+    "notesOnboardingComplete": "true",
+    "skipAuth": "true",
+    "authenticationSkipped": "true",
+    "upgradeProDismissed": "true",
+    "githubStarNudgeDone": "true",
+    "toneStyleSetupPrompted": "true",
+
+    "autoUpdatesEnabled": "false",
+    "notifyMeetingDetection": "false",
+
+    "preferredLanguage": "ru",
+
+    "transcriptionMode": "providers",
+    "cloudTranscriptionMode": "byok",
+    "cloudTranscriptionProvider": "openai",
+    "cloudTranscriptionModel": "gpt-transcribe",
+    "cloudTranscriptionBaseUrl": "https://api.openai.com/v1",
+    "useLocalWhisper": "false",
+
+    "meetingTranscriptionMode": "providers",
+    "meetingCloudTranscriptionMode": "byok",
+    "meetingCloudTranscriptionProvider": "openai",
+    "meetingCloudTranscriptionModel": "gpt-live-transcribe",
+    "meetingCloudTranscriptionBaseUrl": "https://api.openai.com/v1",
+    "meetingUseLocalWhisper": "false",
+    "meetingFollowsTranscription": "false",
+    "meetingFollowsReasoning": "false",
+
+    "uploadTranscriptionMode": "providers",
+    "uploadCloudTranscriptionMode": "byok",
+    "uploadCloudTranscriptionProvider": "openai",
+    "uploadCloudTranscriptionModel": "gpt-transcribe",
+    "uploadCloudTranscriptionBaseUrl": "https://api.openai.com/v1",
+
+    "cleanupMode": "providers",
+    "cleanupCloudMode": "byok",
+    "cleanupProvider": "openai",
+    "cleanupModel": "gpt-6-luna",
+
+    "useDictationTranslation": "true",
+    "translationMode": "providers",
+    "translationCloudMode": "byok",
+    "translationProvider": "openai",
+    "translationModel": "gpt-6.1-terra",
+    "translationSourceLanguage": "auto",
+    "translationTargetLanguage": "ru",
+
+    "dictationAgentMode": "providers",
+    "dictationAgentCloudMode": "byok",
+    "dictationAgentProvider": "openai",
+    "dictationAgentModel": "gpt-6.1-terra",
+
+    "noteFormattingMode": "providers",
+    "noteFormattingCloudMode": "byok",
+    "noteFormattingProvider": "openai",
+    "noteFormattingModel": "gpt-6.1-terra",
+
+    "chatAgentMode": "providers",
+    "chatAgentCloudMode": "byok",
+    "chatAgentProvider": "openai",
+    "chatAgentModel": "gpt-6-luna",
+
+    "openAiEndpointPreference": "{\"https://api.openai.com/v1\":\"chat\"}",
+    "pauseMediaOnDictation": "false",
+    "showTranscriptionPreview": "false"
+  },
+  "prompts": {
+    "customPrompt.cleanup": "prompts/agent-prompt.ru.md",
+    "customPrompt.translate": "prompts/message.ru.md"
+  },
+  "template": "templates/meeting-followup.ru.json"
+}
