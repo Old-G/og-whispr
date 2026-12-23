@@ -1,15 +1,19 @@
 // Runs the patched reconnect function from a real app.asar with stub sockets: no app, network or sound.
-// node test/reconnect.mjs <clean or patched app.asar>
+// OG_TEST_ASAR: a clean app.asar (see test/fetch-asar.mjs).
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { plan } from '../lib/patches.mjs'
 import { listFiles, readFile, readHeader } from '../lib/asar.mjs'
-const asar = process.argv[2]
+const asar = process.env.OG_TEST_ASAR
+const skip = !asar && 'OG_TEST_ASAR is not set'
 const rel = 'src/helpers/ipcHandlers.js'
-const { header, dataStart } = readHeader(asar)
-const src = (plan(asar).find((t) => t.rel === rel).data || readFile(asar, dataStart, new Map(listFiles(header)).get(rel))).toString('utf8').replaceAll('\r\n', '\n')
-const cut = (from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); if (a < 0 || b < 0) throw new Error('not found: ' + from); return src.slice(a, b) }
-const code = cut('const resetMeetingReconnectAudio = ', 'const buildGatewaySpeakerDiarizationOptions') + cut('const reconnectMeetingStreams = ', '// Runs inside a start the policy already allowed')
-let failures = 0
-const check = (name, ok) => { console.log((ok ? 'ok   ' : 'FAIL ') + name); if (!ok) failures++ }
+function reconnectCode() {
+  const { header, dataStart } = readHeader(asar)
+  const src = (plan(asar).find((t) => t.rel === rel).data || readFile(asar, dataStart, new Map(listFiles(header)).get(rel))).toString('utf8').replaceAll('\r\n', '\n')
+  const cut = (from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); if (a < 0 || b < 0) throw new Error('not found: ' + from); return src.slice(a, b) }
+  return cut('const resetMeetingReconnectAudio = ', 'const buildGatewaySpeakerDiarizationOptions') + cut('const reconnectMeetingStreams = ', '// Runs inside a start the policy already allowed')
+}
+const code = skip ? '' : reconnectCode()
 
 function world(failTimes) {
   let left = failTimes
@@ -38,20 +42,28 @@ function world(failTimes) {
   return { self, api: make(env).call(self) }
 }
 
-{ // both sockets drop, 6 failed attempts, audio keeps coming meanwhile
+test('both sockets drop, attempts fail, audio keeps coming: nothing is lost', { skip }, async () => {
   const { self, api } = world(6)
   const sys = api.reconnect.call(self, { failedSource: 'system' }), mic = api.reconnect.call(self, { failedSource: 'mic' })
+  // Like the app: into the live socket, into the queue while there is none.
+  const capture = (source, stream, text) => (stream?.isConnected ? stream.got.push(text) : api.queue(source, Buffer.from(text)))
   const sent = []
-  for (let i = 0; i < 20; i++) { api.queue('system', Buffer.from('s' + i)); api.queue('mic', Buffer.from('m' + i)); sent.push(i); await new Promise((r) => setTimeout(r, 5)) }
-  const ok = await Promise.all([sys, mic])
-  check('both streams recover', ok.every(Boolean) && self._meetingSystemStreaming?.isConnected && self._meetingMicStreaming?.isConnected)
-  check('system audio replayed in full and in order', self._meetingSystemStreaming?.got.join() === sent.map((i) => 's' + i).join())
-  check('mic audio replayed in full and in order', self._meetingMicStreaming?.got.join() === sent.map((i) => 'm' + i).join())
-}
-{ // stop during an outage ends the retries
+  for (let i = 0; i < 40; i++) {
+    capture('system', self._meetingSystemStreaming, 's' + i)
+    capture('mic', self._meetingMicStreaming, 'm' + i)
+    sent.push(i)
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.deepEqual(await Promise.all([sys, mic]), [true, true])
+  assert.ok(self._meetingSystemStreaming.isConnected && self._meetingMicStreaming.isConnected)
+  assert.deepEqual(self._meetingSystemStreaming.got, sent.map((i) => 's' + i))
+  assert.deepEqual(self._meetingMicStreaming.got, sent.map((i) => 'm' + i))
+})
+
+test('stop during an outage ends the retries', { skip }, async () => {
   const { self, api } = world(1e9)
   const p = api.reconnect.call(self, { failedSource: 'system' })
-  await new Promise((r) => setTimeout(r, 60)); api.cancel()
-  check('stop ends the retries', (await Promise.race([p, new Promise((r) => setTimeout(() => r('hang'), 1000))])) !== 'hang')
-}
-process.exit(failures ? 1 : 0)
+  await new Promise((r) => setTimeout(r, 60))
+  api.cancel()
+  assert.notEqual(await Promise.race([p, new Promise((r) => setTimeout(() => r('hang'), 1000))]), 'hang')
+})

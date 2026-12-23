@@ -18,11 +18,15 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listFiles, readFile, readHeader } from '../lib/asar.mjs'
-import { isUp, waitForApp } from '../lib/cdp.mjs'
-import { apply as applyPatches, plan as planPatches } from '../lib/patches.mjs'
-import { CDP_PORT, MAC_TEAM_ID, platform } from '../lib/platform.mjs'
+import { closeChannel, evaluate, openChannel } from '../lib/channel.mjs'
+import { apply as applyPatches, missing as missingPatches } from '../lib/patches.mjs'
+import { platform } from '../lib/platform.mjs'
+import { whyBusy } from '../lib/recording.mjs'
+import { CHANNEL, groupRecordings, keptAudio } from '../lib/recovery.mjs'
 import { download, latestVersion } from '../lib/release.mjs'
-import { applyProfile, compare, loadProfile, pinModelCatalog, readState, saveOpenAIKey } from '../lib/settings.mjs'
+import { applyProfile, compare, hotkeyProblems, loadProfile, pinModelCatalog, readState, saveOpenAIKey } from '../lib/settings.mjs'
+import { cliCall, cmdLine } from '../lib/shell.mjs'
+import { checkMacSignature, checkWinSignature } from '../lib/signature.mjs'
 
 if (Number(process.versions.node.split('.')[0]) < 22) { console.error('ERROR: Node.js 22 or newer is needed'); process.exit(1) }
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -46,42 +50,45 @@ const BACKUPS = join(home, 'backups')
 
 // ---------- helpers
 
-// While a meeting is recorded the app appends its audio to <tmp>/ow-diarize-raw-*.pcm.
-function meetingIsRecorded() {
-  const uid = process.getuid?.()
-  const dirs = [tmpdir(), ...(uid === undefined ? [] : [join(tmpdir(), `openwhispr-${uid}`)])]
-  return dirs.some((d) => {
-    try {
-      return readdirSync(d).some((f) => f.startsWith('ow-diarize-raw-') && Date.now() - statSync(join(d, f)).mtimeMs < 60_000)
-    } catch { return false }
-  })
-}
-
-// macOS: coreaudiod holds an "audio-in" power assertion while any app listens to the microphone.
-function micInUse() {
-  if (plat.os !== 'darwin') return false
-  const r = spawnSync('pmset', ['-g', 'assertions'], { encoding: 'utf8' })
-  return r.status === 0 && /Resources:.*\baudio-in\b/.test(r.stdout)
-}
-
-function requireRestartConsent() {
-  if (plat.isRunning() && micInUse()) die('the microphone is in use (a dictation or a call). Finish it, then run again.', 11)
-  if (plat.isRunning() && meetingIsRecorded()) die('a meeting is being recorded right now. Stop it and wait a minute, then run again.', 11)
-  if (plat.isRunning() && !YES) {
+async function requireRestartConsent() {
+  if (!plat.isRunning()) return
+  const busy = await whyBusy(plat.os)
+  if (busy) die(busy, 11)
+  if (!YES) {
     die('OpenWhispr is running. Make sure no meeting is being recorded, then run again with --yes (the app will restart).', 10)
   }
 }
 
-async function startWithDebugPort() {
-  if (await isUp()) return
-  if (plat.isRunning()) await plat.quit()
-  plat.launch([`--remote-debugging-port=${CDP_PORT}`])
-  await waitForApp()
+// Settings and the key go through a channel that only a patched app has.
+function requirePatched() {
+  if (!plat.installed()) die('OpenWhispr is not installed: run `install --yes`')
+  if (missingPatches(plat.asar).length) die('this OpenWhispr has no OG Whispr patches or has older ones: run `update --yes`')
 }
 
-// Never leave the debug port open: restart the app normally.
-async function restartNormally() {
-  if (plat.isRunning()) await plat.quit()
+// Every quit goes through here: a recording may have started since the command began.
+async function quitApp() {
+  if (!plat.isRunning()) return
+  const busy = await whyBusy(plat.os)
+  if (busy) die(busy, 11)
+  await plat.quit()
+}
+
+// Restarts the app with the setup channel open, runs fn, closes the channel whatever happens.
+async function withApp(fn) {
+  const open = async () => {
+    await quitApp()
+    await openChannel(plat)
+  }
+  try {
+    await open()
+    return await fn(open)
+  } finally {
+    closeChannel()
+  }
+}
+
+async function restartApp() {
+  await quitApp()
   await sleep(1000)
   plat.launch()
 }
@@ -134,8 +141,7 @@ function macStage(zip, v) {
   mkdirSync(stage, { recursive: true })
   execFileSync('ditto', ['-x', '-k', zip, stage])
   const app = join(stage, 'OpenWhispr.app')
-  const sig = spawnSync('codesign', ['-dv', app], { encoding: 'utf8' })
-  if (!`${sig.stderr}${sig.stdout}`.includes(`TeamIdentifier=${MAC_TEAM_ID}`)) die('unexpected vendor signature on the downloaded app')
+  checkMacSignature(app)
   const got = execFileSync('defaults', ['read', join(app, 'Contents/Info.plist'), 'CFBundleShortVersionString'], { encoding: 'utf8' }).trim()
   if (got !== v) die(`version mismatch in zip: ${got} != ${v}`)
   return app
@@ -147,7 +153,6 @@ function macResign(app) {
 }
 
 async function macPermissions() {
-  const { evaluate } = await import('../lib/cdp.mjs')
   const ax = await evaluate((async () => String(await window.electronAPI.checkAccessibilityTrusted())).toString())
   if (ax !== 'true') {
     say('Accessibility (paste into apps): turn OpenWhispr ON in the System Settings window that opens')
@@ -171,9 +176,9 @@ async function installMac(v) {
   say('patching')
   patchAsar(join(staged, 'Contents/Resources/app.asar'))
   macResign(staged)
-  requireRestartConsent()
+  await requireRestartConsent()
   const dest = join(BACKUPS, new Date().toISOString().replace(/[:.]/g, '-'))
-  if (plat.installed()) await plat.quit()
+  if (plat.installed()) await quitApp()
   mkdirSync(dest, { recursive: true })
   say(`backup → ${dest}`)
   backupUserData(join(dest, 'userData'))
@@ -185,20 +190,13 @@ async function installMac(v) {
 
 // ---------- Windows
 
-function winCheckSignature(exe) {
-  const ps = `$s = Get-AuthenticodeSignature -LiteralPath '${exe.replace(/'/g, "''")}'; "$($s.Status)|$($s.SignerCertificate.Subject)"`
-  const out = execFileSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim()
-  const [status, subject] = out.split('|')
-  if (status !== 'Valid' || !/gizmo/i.test(subject || '')) die(`unexpected installer signature: ${out}`)
-}
-
 async function installWin(v) {
   const setup = await download(v, plat, join(CACHE, v))
-  winCheckSignature(setup)
-  requireRestartConsent()
+  checkWinSignature(setup)
+  await requireRestartConsent()
   const dest = join(BACKUPS, new Date().toISOString().replace(/[:.]/g, '-'))
   if (plat.installed()) {
-    await plat.quit()
+    await quitApp()
     mkdirSync(dest, { recursive: true })
     say(`backup → ${dest}`)
     backupUserData(join(dest, 'userData'))
@@ -209,7 +207,7 @@ async function installWin(v) {
   const r = spawnSync(setup, ['/S', '/currentuser'], { stdio: 'inherit' })
   if (r.status !== 0) die(`installer exited with ${r.status}`)
   for (let i = 0; i < 60 && !plat.installed(); i++) await sleep(1000)
-  if (plat.isRunning()) await plat.quit()
+  await quitApp()
   say('patching')
   const work = plat.asar + '.og-new'
   copyFileSync(plat.asar, work)
@@ -225,9 +223,9 @@ async function install({ onlyIfNewer }) {
   const have = plat.installed() ? plat.version() : null
   console.log(`installed ${have || 'none'}, target ${want}`)
   if (onlyIfNewer && have === want && !FORCE) {
-    const pending = planPatches(plat.asar).filter((t) => t.data)
+    const pending = missingPatches(plat.asar)
     if (!pending.length) { console.log('already up to date, patches in place'); return }
-    say('patches missing — reinstalling this version with them')
+    say('patches missing or outdated — reinstalling this version with them')
   }
   if (plat.os === 'darwin') await installMac(want)
   else await installWin(want)
@@ -236,27 +234,26 @@ async function install({ onlyIfNewer }) {
 
 // keepOwn (update): an app we already set up keeps whatever the user changed in it since.
 async function setup({ consentGiven = false, keepOwn = false } = {}) {
-  if (!consentGiven) requireRestartConsent()
+  requirePatched()
+  if (!consentGiven) await requireRestartConsent()
   const p = profile()
-  await startWithDebugPort()
-  if (await pinModelCatalog()) {
-    await plat.quit()
-    await startWithDebugPort()
-  }
-  if (keepOwn && (await readState(p)).ls.ogWhisprSetup) {
-    say('settings kept as they are (run `setup --yes` to re-apply the profile)')
-  } else {
-    say(`applying settings and hotkeys${p.keepPrompts ? ' (prompts and meeting template untouched)' : ', prompts, meeting template'}`)
-    const out = await applyProfile(p)
-    if (out.changed.length) console.log('changed:\n  ' + out.changed.join('\n  '))
-    for (const [slot, r] of Object.entries(out.hotkeys)) {
-      if (r?.success === false) console.log(`hotkey ${slot} was not registered: ${r.error || r.message || 'taken by another app?'}`)
+  const res = await withApp(async (reopen) => {
+    if (await pinModelCatalog()) await reopen()
+    let problems = []
+    if (keepOwn && (await readState(p)).ls.ogWhisprSetup) {
+      say('settings kept as they are (run `setup --yes` to re-apply the profile)')
+    } else {
+      say(`applying settings and hotkeys${p.keepPrompts ? ' (prompts and meeting template untouched)' : ', prompts, meeting template'}`)
+      const out = await applyProfile(p)
+      if (out.changed.length) console.log('changed:\n  ' + out.changed.join('\n  '))
+      problems = hotkeyProblems(p, out.hotkeys)
+      await sleep(3000)
     }
-    await sleep(3000)
-  }
-  if (plat.os === 'darwin') await macPermissions()
-  const res = compare(p, await readState(p))
-  await restartNormally()
+    if (plat.os === 'darwin') await macPermissions()
+    const { bad, own } = compare(p, await readState(p))
+    return { bad: [...problems, ...bad], own }
+  })
+  await restartApp()
   report(res)
 }
 
@@ -281,28 +278,31 @@ function clearClipboard() {
 }
 
 async function key() {
+  requirePatched()
   const k = (readClipboard() || '').trim()
   if (!KEY_RE.test(k)) die('the clipboard does not hold an OpenAI key (sk-...). Copy the key and run again.')
   const r = await fetch('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${k}` } })
   if (r.status === 401) die('OpenAI rejected this key (401). Create a new one at platform.openai.com → API keys.')
   if (!r.ok) die(`OpenAI answered ${r.status} — check billing/limits on platform.openai.com`)
-  requireRestartConsent()
-  await startWithDebugPort()
-  await saveOpenAIKey(k)
+  await requireRestartConsent()
+  await withApp(() => saveOpenAIKey(k))
   clearClipboard()
-  await restartNormally()
+  await restartApp()
   console.log(`OpenAI key saved in the app (…${k.slice(-4)}); clipboard cleared.`)
 }
 
 async function verify() {
-  const pending = planPatches(plat.asar).filter((t) => t.data).map((t) => `${t.name} ${t.rel}`)
-  console.log(`OpenWhispr ${plat.version()}; patches: ${pending.length ? 'MISSING ' + pending.join(', ') : 'all applied'}`)
-  requireRestartConsent()
+  if (!plat.installed()) die('OpenWhispr is not installed: run `install --yes`')
+  const pending = missingPatches(plat.asar).map((t) => `${t.name} ${t.rel}`)
+  console.log(`OpenWhispr ${plat.version()}; patches: ${pending.length ? 'MISSING OR OUTDATED ' + pending.join(', ') : 'all applied'}`)
+  if (pending.length) {
+    report({ bad: ['patches missing or outdated: run `update --yes`, then `verify` again to check settings and permissions'], own: [] })
+    return
+  }
+  await requireRestartConsent()
   const p = profile()
-  await startWithDebugPort()
-  const res = compare(p, await readState(p))
-  await restartNormally()
-  if (pending.length) res.bad.push('patches missing: run `update --yes`')
+  const res = await withApp(async () => compare(p, await readState(p)))
+  await restartApp()
   report(res)
 }
 
@@ -314,6 +314,7 @@ async function check() {
   let asar
   if (plat.os === 'darwin') {
     execFileSync('ditto', ['-x', '-k', file, dir])
+    checkMacSignature(join(dir, 'OpenWhispr.app'))
     asar = join(dir, 'OpenWhispr.app/Contents/Resources/app.asar')
   } else {
     die('`check` is macOS-only. On Windows `update` installs first, then patches; if the patches fail, run `rollback --yes`.')
@@ -330,8 +331,8 @@ async function rollback() {
   if (!existsSync(BACKUPS)) die('no backups')
   const last = readdirSync(BACKUPS).map((d) => join(BACKUPS, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
   if (!last) die('no backups')
-  requireRestartConsent()
-  if (plat.isRunning()) await plat.quit()
+  await requireRestartConsent()
+  await quitApp()
   if (plat.os === 'darwin') {
     const app = join(last, 'OpenWhispr.app')
     if (!existsSync(app)) die(`no app bundle in ${last}`)
@@ -344,10 +345,10 @@ async function rollback() {
     // The asar must match the installed binaries: reinstall that version first, then restore it.
     if (v && plat.version() !== v) {
       const setup = await download(v, plat, join(CACHE, v))
-      winCheckSignature(setup)
+      checkWinSignature(setup)
       const r = spawnSync(setup, ['/S', '/currentuser'], { stdio: 'inherit' })
       if (r.status !== 0) die(`installer exited with ${r.status}`)
-      if (plat.isRunning()) await plat.quit()
+      await quitApp()
     }
     copyFileSync(asar, plat.asar)
   }
@@ -371,13 +372,14 @@ function claude() {
   }
   const server = join(ROOT, 'claude/mcp/openwhispr/server.mjs')
   const add = ['mcp', 'add', '--scope', 'user', 'openwhispr', '--', 'node', server]
-  const list = spawnSync('claude', ['mcp', 'get', 'openwhispr'], { encoding: 'utf8', shell: plat.os === 'win32' })
+  const cli = (args, options) => spawnSync(...cliCall(plat.os, 'claude', args, options))
+  const list = cli(['mcp', 'get', 'openwhispr'], { encoding: 'utf8' })
   if (list.status === 0 && !FORCE) {
     console.log('MCP server "openwhispr" already registered in Claude Code (use --force to re-register)')
   } else {
-    if (list.status === 0) spawnSync('claude', ['mcp', 'remove', '--scope', 'user', 'openwhispr'], { stdio: 'ignore', shell: plat.os === 'win32' })
-    const r = spawnSync('claude', add, { stdio: 'inherit', shell: plat.os === 'win32' })
-    if (r.status !== 0) console.log(`could not run the claude CLI; register by hand:\n  claude ${add.join(' ')}`)
+    if (list.status === 0) cli(['mcp', 'remove', '--scope', 'user', 'openwhispr'], { stdio: 'ignore' })
+    const r = cli(add, { stdio: 'inherit' })
+    if (r.status !== 0) console.log(`could not run the claude CLI; register by hand:\n  ${cmdLine('claude', add)}`)
   }
   console.log('Restart Claude Code to load the skills and the MCP server.')
 }
@@ -427,38 +429,27 @@ async function transcribeFile(path, apiKey, language) {
 
 async function recover() {
   const dir = join(plat.userData, 'og-meeting-audio')
-  if (!existsSync(dir)) die('no kept meeting audio yet (folder og-meeting-audio is missing)')
-  const files = readdirSync(dir).filter((f) => f.endsWith('.pcm'))
-  const meetings = new Map() // group: all files started within 2 minutes (a quick restart makes several per source)
-  for (const f of files) {
-    const m = f.match(/^ow-diarize-raw-(mic-)?(\d+)-/)
-    if (!m) continue
-    const t = Number(m[2])
-    let key = [...meetings.keys()].find((k) => Math.abs(k - t) < 120_000)
-    if (key === undefined) { key = t; meetings.set(key, []) }
-    meetings.get(key).push({ who: m[1] ? 'mic' : 'system', file: join(dir, f), start: t })
-  }
-  const sorted = [...meetings.entries()].sort((a, b) => b[0] - a[0])
+  const meetings = groupRecordings(keptAudio(dir))
+  if (!meetings.length) die('no kept meeting audio (it is kept for 14 days)')
   const n = Number(positional[1] || 1)
-  if (!sorted[n - 1]) die(`only ${sorted.length} kept meeting(s): ${sorted.map(([k]) => new Date(k).toLocaleString()).join('; ')}`)
-  const [start, srcs] = sorted[n - 1]
+  if (!meetings[n - 1]) die(`only ${meetings.length} kept meeting(s): ${meetings.map((m) => new Date(m.start).toLocaleString()).join('; ')}`)
+  const { start, sources } = meetings[n - 1]
   const copied = (readClipboard() || '').trim()
   const apiKey = process.env.OPENAI_API_KEY || (KEY_RE.test(copied) ? copied : '')
   if (!apiKey) die('copy your OpenAI API key (sk-...) to the clipboard and run again (the app keeps its own copy encrypted)')
   if (apiKey === copied) clearClipboard()
   const lang = profile().ls.preferredLanguage
-  say(`meeting started ${new Date(start).toLocaleString()} — transcribing ${srcs.map((s) => s.who).join(' + ')}`)
+  say(`meeting started ${new Date(start).toLocaleString()} — transcribing ${sources.map((s) => s.who).join(' + ')}`)
   const lines = []
-  for (const { who, ...s } of srcs) {
-    const label = who === 'mic' ? 'Я' : 'Собеседники'
-    for (const seg of await transcribeFile(s.file, apiKey, lang)) lines.push({ at: (s.start - start) / 1000 + seg.t, label, text: seg.text })
+  for (const s of sources) {
+    for (const seg of await transcribeFile(join(dir, s.name), apiKey, lang)) lines.push({ at: (s.start - start) / 1000 + seg.t, label: CHANNEL[s.who], text: seg.text })
   }
   lines.sort((a, b) => a.at - b.at)
   const hhmmss = (s) => new Date(Math.max(0, s) * 1000).toISOString().slice(11, 19)
   const outDir = join(homedir(), 'Documents', 'OG Whispr', 'recovered')
   mkdirSync(outDir, { recursive: true })
-  const out = join(outDir, `${new Date(start).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.md`)
-  writeFileSync(out, `# Восстановленная расшифровка встречи ${new Date(start).toLocaleString()}\n\nВремя приблизительное (по началу файла).\n\n` +
+  const out = join(outDir, `${new Date(start).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.md`)
+  writeFileSync(out, `# Восстановленная расшифровка встречи ${new Date(start).toLocaleString()}\n\nВремя приблизительное (по началу файла). Метки — откуда звук, а не кто говорил: «Микрофон» в одной комнате слышит всех.\n\n` +
     lines.map((l) => `${hhmmss(l.at)} ${l.label}: ${l.text}`).join('\n') + '\n')
   console.log(`saved: ${out}`)
 }
