@@ -68,9 +68,13 @@ function requirePatched() {
 // Every quit goes through here: a recording may have started since the command began.
 async function quitApp() {
   if (!plat.isRunning()) return
-  const busy = await whyBusy(plat.os)
-  if (busy) die(busy, 11)
-  await plat.quit()
+  await plat.started()
+  const recheck = async () => {
+    const busy = await whyBusy(plat.os)
+    if (busy) die(busy, 11)
+  }
+  await recheck()
+  await plat.quit({ recheck })
 }
 
 // Restarts the app with the setup channel open, runs fn, closes the channel whatever happens.
