@@ -166,7 +166,11 @@ async function macPermissions() {
   const mic = await evaluate((async () => String((await window.electronAPI.checkMicrophoneAccess())?.granted)).toString())
   if (mic !== 'true') {
     say('Microphone: click Allow if macOS asks')
-    await evaluate((async () => window.electronAPI.requestMicrophoneAccess()).toString())
+    // Nobody at the screen: go on, the report at the end names the missing permission.
+    await evaluate((async () => {
+      await Promise.race([window.electronAPI.requestMicrophoneAccess(), new Promise((r) => setTimeout(r, 90_000))])
+      return true
+    }).toString())
   }
 }
 

@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url)
 const channel = () => import('../lib/channel.mjs')
 const settings = () => import('../lib/settings.mjs')
 
-function fakeWindow({ taken = [], systemAudio = 'granted' } = {}) {
+function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async () => true } = {}) {
   const store = new Map()
   const localStorage = new Proxy({
     getItem: (k) => store.get(k) ?? null,
@@ -25,7 +25,7 @@ function fakeWindow({ taken = [], systemAudio = 'granted' } = {}) {
     updateHotkey: bind, updateTranslationHotkey: bind, registerMeetingHotkey: bind,
     getActions: async () => [], createAction: async () => ({ success: true, action: { id: 1, client_id: 'c1' } }),
     getOpenAIKey: async () => 'sk-' + 'x'.repeat(30), getModelRegistryUpdates: async () => false,
-    checkMicrophoneAccess: async () => ({ granted: true }), checkAccessibilityTrusted: async () => true,
+    checkMicrophoneAccess: async () => ({ granted: true }), checkAccessibilityTrusted: accessibility,
     checkSystemAudioAccess: async () => ({ status: systemAudio })
   }
   const context = vm.createContext({ window: { electronAPI }, localStorage, setTimeout: () => {}, location: { reload() {} } })
@@ -120,6 +120,18 @@ test('a hotkey the app could not register is not recorded as set', async (t) => 
   assert.equal(page.store.get('meetingKey'), 'Alt+M')
   assert.equal(page.store.has('translationKey'), false)
   assert.deepEqual(hotkeyProblems(p, hotkeys), ['message hotkey Alt+F was not registered: taken'])
+})
+
+test('a permission this OS does not have is not an error, a real failure is', async (t) => {
+  const { loadProfile, readState } = await settings()
+  const p = loadProfile(ROOT)
+  const failing = (message) => fakeWindow({ accessibility: async () => { throw new Error(message) } })
+  await open(t, failing("Error invoking remote method 'check-accessibility-trusted': Error: No handler registered for 'check-accessibility-trusted'"))
+  const state = await readState(p)
+  assert.equal(state.accessibility, null)
+  assert.equal(state.mic, true)
+  await open(t, failing('boom'))
+  await assert.rejects(readState(p), /boom/)
 })
 
 const HOTKEYS = { dictation: 'Alt+V', message: 'Alt+F', meeting: 'Alt+M' }
