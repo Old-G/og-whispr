@@ -1,0 +1,53 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OPENWHISPR_VERSION: 1.12.7 # the version our patches are checked on
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel: GitHub has had no free arm64 runners for hours.
+        os: [macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: .cache/release/OpenWhispr*[0-9]*.*
+          key: openwhispr-${{ runner.os }}-${{ runner.arch }}-${{ env.OPENWHISPR_VERSION }}
+      - name: Clean OpenWhispr release
+        run: |
+          asar="$(node test/fetch-asar.mjs "$OPENWHISPR_VERSION" .cache/release)"
+          echo "OG_TEST_ASAR=$asar" >> "$GITHUB_ENV"
+      - name: Tests
+        run: node --test --test-reporter=spec test/*.test.mjs
+      # The real thing on a clean machine: installer signature, patches, setup channel, settings.
+      # There is no OpenAI key and nobody to grant permissions, so only the listed problems are allowed.
+      - name: Install
+        timeout-minutes: 12
+        run: |
+          node bin/og-whispr.mjs install "$OPENWHISPR_VERSION" --yes | tee install.log || true
+          grep -q "NEXT: copy your OpenAI API key" install.log
+      - name: Verify
+        timeout-minutes: 8
+        run: |
+          node bin/og-whispr.mjs verify --yes | tee verify.log || true
+          grep -q "patches: all applied" verify.log
+          grep -q "NEXT: copy your OpenAI API key" verify.log
+          ! grep -E "hotkey|model catalog|Model:|Provider:|prompt|template" verify.log

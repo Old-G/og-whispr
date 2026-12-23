@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { plainTranscript } from './transcript.mjs'
 
 const BRIDGE = join(homedir(), '.openwhispr', 'cli-bridge.json')
 // A 2-hour meeting is ~150k characters of plain text: hand it out in pages Claude can read whole.
@@ -24,7 +25,7 @@ const TOOLS = [
   {
     name: 'get_note',
     description:
-      'One OpenWhispr note by id: title, participants, the AI summary, the notes and the transcript ("h:mm:ss speaker: text"; "me" is the owner of the recording). A long transcript comes in pages: while transcript_next_offset is not null, call again with that offset.',
+      'One OpenWhispr note by id: title, participants, the AI summary, the notes and the transcript ("h:mm:ss speaker: text"; "me" is the owner of the recording, "speaker N" a voice the app told apart but did not name, "microphone" a microphone line with no speaker known: in one room it can be anyone). A long transcript comes in pages: while transcript_next_offset is not null, call again with that offset.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: ['integer', 'string'] }, offset: { type: 'integer', minimum: 0, default: 0 } },
@@ -84,28 +85,6 @@ function summary(note) {
     has_summary: Boolean(note.enhanced_content),
     has_notes: Boolean(note.content)
   }
-}
-
-const clock = (s) => {
-  const t = Math.max(0, Math.round(s))
-  return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
-}
-
-// The app stores a transcript as a JSON array of segments (or, in old notes, as plain text).
-function plainTranscript(raw) {
-  let segments
-  try {
-    segments = JSON.parse(raw)
-  } catch {
-    return raw
-  }
-  if (!Array.isArray(segments)) return raw
-  return segments
-    .map((s) => {
-      const who = s.speakerName || (s.source === 'mic' || s.speaker === 'you' ? 'me' : s.speaker || 'other')
-      return `${Number.isFinite(s.timestamp) ? clock(s.timestamp) + ' ' : ''}${who}: ${s.text}`
-    })
-    .join('\n')
 }
 
 async function call(name, args = {}) {
