@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url)
 const channel = () => import('../lib/channel.mjs')
 const settings = () => import('../lib/settings.mjs')
 
-function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async () => true } = {}) {
+function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async () => true, actions = [] } = {}) {
   const store = new Map()
   const localStorage = new Proxy({
     getItem: (k) => store.get(k) ?? null,
@@ -23,7 +23,7 @@ function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async
   const electronAPI = {
     setAutoUpdatesEnabled: async () => {},
     updateHotkey: bind, updateTranslationHotkey: bind, registerMeetingHotkey: bind,
-    getActions: async () => [], createAction: async () => ({ success: true, action: { id: 1, client_id: 'c1' } }),
+    getActions: async () => actions, createAction: async () => ({ success: true, action: { id: 1, client_id: 'c1' } }),
     getOpenAIKey: async () => 'sk-' + 'x'.repeat(30), getModelRegistryUpdates: async () => false,
     checkMicrophoneAccess: async () => ({ granted: true }), checkAccessibilityTrusted: accessibility,
     checkSystemAudioAccess: async () => ({ status: systemAudio })
@@ -154,5 +154,18 @@ test('denied system audio is a problem; not asked yet or no such permission is n
   assert.match(compare(profile, { ...good, systemAudio: { status: 'denied' } }).bad.join(), /system audio not allowed/)
   for (const systemAudio of [{ status: 'not-determined' }, { status: 'unsupported' }, null, undefined]) {
     assert.deepEqual(compare(profile, { ...good, systemAudio }).bad, [])
+  }
+})
+
+test('kept prompts: their own template becomes the default only when none is chosen', async (t) => {
+  const { applyProfile } = await settings()
+  const p = { ls: {}, prompts: {}, hotkeys: {}, keepPrompts: true, template: { name: 'Mine' } }
+  const actions = [{ id: 7, kind: 'template', name: 'Mine', client_id: 'mine' }]
+  for (const [chosen, list, want] of [[null, actions, 'mine'], ['builtin', actions, 'builtin'], [null, [], undefined]]) {
+    const page = fakeWindow({ actions: list })
+    if (chosen) page.store.set('defaultSummaryTemplateId', chosen)
+    await open(t, page)
+    await applyProfile(p)
+    assert.equal(page.store.get('defaultSummaryTemplateId'), want)
   }
 })
