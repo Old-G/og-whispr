@@ -24,8 +24,8 @@ function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async
     setAutoUpdatesEnabled: async () => {},
     updateHotkey: bind, updateTranslationHotkey: bind, registerMeetingHotkey: bind,
     getActions: async () => actions, updateAction: async (id, fields) => { Object.assign(actions.find((a) => a.id === id), fields); return { success: true } },
-    createAction: async (name) => {
-      const action = { id: actions.length + 1, kind: 'template', name, client_id: `c${actions.length + 1}` }
+    createAction: async (name, description, prompt, icon, { kind, sections }) => {
+      const action = { id: actions.length + 1, kind, name, description, prompt, icon, sections, client_id: `c${actions.length + 1}` }
       actions.push(action)
       return { success: true, action }
     },
@@ -187,18 +187,34 @@ test('kept prompts: their own template becomes the default only when none is cho
   }
 })
 
-test('ordinary setup writes only our template, never the one named in meetingTemplate', async (t) => {
+test('ordinary setup writes only to the template it created, whatever the others are called', async (t) => {
   const { applyProfile, loadProfile } = await settings()
-  const p = loadProfile(withLocal(t, { meetingTemplate: 'Mine' }))
   const ours = loadProfile(withLocal(t, {})).template
-  const mine = { id: 1, kind: 'template', name: 'Mine', client_id: 'mine', prompt: 'my prompt', description: 'my', sections: [] }
-  const actions = [{ ...mine }]
+  // The user's template has the name from meetingTemplate, or the very name of ours.
+  for (const [name, local] of [['Mine', { meetingTemplate: 'Mine' }], [ours.name, { meetingTemplate: 'Mine' }], [ours.name, {}]]) {
+    const p = loadProfile(withLocal(t, local))
+    const mine = { id: 1, kind: 'template', name, client_id: 'mine', prompt: 'my prompt', description: 'my', sections: [] }
+    const actions = [{ ...mine }]
+    const page = fakeWindow({ actions })
+    await open(t, page)
+    await applyProfile(p) // creates ours
+    actions[1].prompt = 'an older text of ours'
+    await applyProfile(p) // updates ours
+    assert.deepEqual(actions[0], mine)
+    assert.deepEqual(actions.map((a) => a.name), [name, ours.name])
+    assert.equal(actions[1].prompt, ours.prompt)
+    assert.equal(page.store.get('defaultSummaryTemplateId'), 'c2')
+  }
+})
+
+test('our template from a setup that stored no id is taken over when its text is ours', async (t) => {
+  const { applyProfile, loadProfile } = await settings()
+  const p = loadProfile(ROOT)
+  const actions = [{ ...p.template, id: 1, kind: 'template', client_id: 'old' }]
+  p.template = { ...p.template, prompt: p.template.prompt + '\n' } // the app stores it trimmed
   const page = fakeWindow({ actions })
   await open(t, page)
-  await applyProfile(p) // creates ours
-  await applyProfile(p) // updates ours
-  assert.deepEqual(actions[0], mine)
-  assert.deepEqual(actions.map((a) => a.name), ['Mine', ours.name])
-  assert.equal(actions[1].prompt, ours.prompt)
-  assert.equal(page.store.get('defaultSummaryTemplateId'), 'c2')
+  await applyProfile(p)
+  assert.equal(actions.length, 1)
+  assert.equal(page.store.get('ogWhisprTemplateId'), 'old')
 })
