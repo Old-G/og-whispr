@@ -207,7 +207,7 @@ test('ordinary setup writes only to the template it created, whatever the others
   }
 })
 
-test('our template from a setup that stored no id is taken over when its text is ours', async (t) => {
+test('a template with exactly our text is used, not duplicated, and stays the user\'s', async (t) => {
   const { applyProfile, loadProfile } = await settings()
   const p = loadProfile(ROOT)
   const actions = [{ ...p.template, id: 1, kind: 'template', client_id: 'old' }]
@@ -216,5 +216,10 @@ test('our template from a setup that stored no id is taken over when its text is
   await open(t, page)
   await applyProfile(p)
   assert.equal(actions.length, 1)
-  assert.equal(page.store.get('ogWhisprTemplateId'), 'old')
+  assert.equal(page.store.get('defaultSummaryTemplateId'), 'old')
+  actions[0].prompt = 'edited since'
+  await applyProfile(p)
+  assert.equal(actions[0].prompt, 'edited since')
+  assert.equal(actions.length, 2)
+  assert.equal(page.store.get('defaultSummaryTemplateId'), 'c2')
 })
