@@ -1,6 +1,6 @@
 // The setup channel end to end: our CLI side against the code we put into the app, with a fake window.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -23,7 +23,12 @@ function fakeWindow({ taken = [], systemAudio = 'granted', accessibility = async
   const electronAPI = {
     setAutoUpdatesEnabled: async () => {},
     updateHotkey: bind, updateTranslationHotkey: bind, registerMeetingHotkey: bind,
-    getActions: async () => actions, createAction: async () => ({ success: true, action: { id: 1, client_id: 'c1' } }),
+    getActions: async () => actions, updateAction: async (id, fields) => { Object.assign(actions.find((a) => a.id === id), fields); return { success: true } },
+    createAction: async (name) => {
+      const action = { id: actions.length + 1, kind: 'template', name, client_id: `c${actions.length + 1}` }
+      actions.push(action)
+      return { success: true, action }
+    },
     getOpenAIKey: async () => 'sk-' + 'x'.repeat(30), getModelRegistryUpdates: async () => false,
     checkMicrophoneAccess: async () => ({ granted: true }), checkAccessibilityTrusted: accessibility,
     checkSystemAudioAccess: async () => ({ status: systemAudio })
@@ -157,15 +162,43 @@ test('denied system audio is a problem; not asked yet or no such permission is n
   }
 })
 
+// The profile as a user has it: ours plus their local/profile.json.
+function withLocal(t, local) {
+  const root = mkdtempSync(join(tmpdir(), 'og-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  cpSync(join(ROOT, 'profile'), join(root, 'profile'), { recursive: true })
+  mkdirSync(join(root, 'local'))
+  writeFileSync(join(root, 'local/profile.json'), JSON.stringify(local))
+  return root
+}
+
 test('kept prompts: their own template becomes the default only when none is chosen', async (t) => {
-  const { applyProfile } = await settings()
-  const p = { ls: {}, prompts: {}, hotkeys: {}, keepPrompts: true, template: { name: 'Mine' } }
-  const actions = [{ id: 7, kind: 'template', name: 'Mine', client_id: 'mine' }]
-  for (const [chosen, list, want] of [[null, actions, 'mine'], ['builtin', actions, 'builtin'], [null, [], undefined]]) {
-    const page = fakeWindow({ actions: list })
+  const { applyProfile, loadProfile } = await settings()
+  const p = loadProfile(withLocal(t, { meetingTemplate: 'Mine', keepPrompts: true }))
+  const mine = { id: 7, kind: 'template', name: 'Mine', client_id: 'mine', prompt: 'my prompt' }
+  for (const [chosen, list, want] of [[null, [mine], 'mine'], ['builtin', [mine], 'builtin'], [null, [], undefined]]) {
+    const actions = structuredClone(list)
+    const page = fakeWindow({ actions })
     if (chosen) page.store.set('defaultSummaryTemplateId', chosen)
     await open(t, page)
     await applyProfile(p)
     assert.equal(page.store.get('defaultSummaryTemplateId'), want)
+    assert.deepEqual(actions, list)
   }
+})
+
+test('ordinary setup writes only our template, never the one named in meetingTemplate', async (t) => {
+  const { applyProfile, loadProfile } = await settings()
+  const p = loadProfile(withLocal(t, { meetingTemplate: 'Mine' }))
+  const ours = loadProfile(withLocal(t, {})).template
+  const mine = { id: 1, kind: 'template', name: 'Mine', client_id: 'mine', prompt: 'my prompt', description: 'my', sections: [] }
+  const actions = [{ ...mine }]
+  const page = fakeWindow({ actions })
+  await open(t, page)
+  await applyProfile(p) // creates ours
+  await applyProfile(p) // updates ours
+  assert.deepEqual(actions[0], mine)
+  assert.deepEqual(actions.map((a) => a.name), ['Mine', ours.name])
+  assert.equal(actions[1].prompt, ours.prompt)
+  assert.equal(page.store.get('defaultSummaryTemplateId'), 'c2')
 })
