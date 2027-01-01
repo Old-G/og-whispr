@@ -9,7 +9,7 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OPENWHISPR_VERSION: 1.12.7 # the version our patches are checked on
+  OPENWHISPR_VERSION: 1.12.8 # the version our patches are checked on
 jobs:
   test:
     strategy:

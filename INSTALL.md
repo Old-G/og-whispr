@@ -72,7 +72,7 @@ node bin/og-whispr.mjs verify --yes
 
 ## Если не получилось
 - `network error` — команда повторяет сама и докачивает файл. Не помогло — запусти её ещё раз.
-- `anchor … found 0 times` — вышла версия OpenWhispr, под которую правки ещё не готовы. Поставь последнюю проверенную: `node bin/og-whispr.mjs install 1.12.7 --yes`.
+- `anchor … found 0 times` — вышла версия OpenWhispr, под которую правки ещё не готовы. Поставь последнюю проверенную: `node bin/og-whispr.mjs install 1.12.8 --yes`.
 - `did not open the setup channel` — macOS: «Конфиденциальность и безопасность» → «Всё равно открыть». Windows: проверь, не остановил ли программу антивирус. Затем `setup --yes`.
 - `no OG Whispr patches or has older ones` — запусти `update --yes`.
 - `not signed by the OpenWhispr vendor` — скачанный файл подписан не автором OpenWhispr. Не ставь его и скажи пользователю.
