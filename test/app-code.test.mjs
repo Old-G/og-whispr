@@ -45,6 +45,7 @@ function realtime() {
   }
   const RealtimeClass = load('src/helpers/openaiRealtimeStreaming.js', {
     ws: WebSocket,
+    './systemProxyWebSocket': { withSystemProxyAgent: (url, options) => options }, // since 1.12.8
     './debugLogger': { info() {}, warn() {}, error() {}, debug() {} },
     './streamingCloseError': { closedBeforeReady: (m) => new Error(m), connectTimeoutError: (m) => new Error(m), tagWebSocketError: (e) => e },
     './i18nMain': { i18nMain: { t: (k) => k } },
